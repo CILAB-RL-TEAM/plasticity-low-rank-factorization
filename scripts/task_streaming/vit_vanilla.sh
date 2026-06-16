@@ -1,0 +1,35 @@
+#!/bin/bash
+
+extra_args=()
+
+# Parse and validate command-line overrides.
+for arg in "$@"; do
+    case "$arg" in
+        wandb.enabled=*|wandb.project=*|wandb.entity=*)
+            extra_args+=("$arg")
+            ;;
+        *)
+            echo "Error: unknown option: $arg"
+            echo "Allowed options:"
+            echo "  wandb.enabled=<true|false>"
+            echo "  wandb.project=<project_name>"
+            echo "  wandb.entity=<entity_name>"
+            exit 1
+            ;;
+    esac
+done
+
+# Require W&B project and entity when W&B is enabled.
+args=" ${extra_args[*]} "
+if [[ "$args" == *" wandb.enabled=true "* ]] && \
+   { [[ "$args" != *" wandb.project="* ]] || [[ "$args" != *" wandb.entity="* ]]; }; then
+    echo "Error: wandb.project and wandb.entity must be specified when wandb.enabled=true."
+    echo "Example: bash run.sh wandb.enabled=true wandb.project=my_project wandb.entity=my_entity"
+    exit 1
+fi
+
+for seed in {0..4}; do
+    python -m src.vit.train --config-name task_streaming_vit \
+        seed="$seed" \
+        "${extra_args[@]}"
+done

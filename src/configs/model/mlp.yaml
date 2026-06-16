@@ -1,0 +1,9 @@
+backbone:
+  type: mlp
+  hidden_dim: 512
+  bias: true
+
+head:
+  type: linear
+
+init: kaiming

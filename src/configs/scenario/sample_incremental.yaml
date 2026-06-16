@@ -1,0 +1,6 @@
+dataset: CIFAR10
+n_epochs: 100
+n_chunks: 10
+mode: sample
+train_access: full
+test_access: full

@@ -1,0 +1,47 @@
+defaults:
+  - scenario: sample_incremental
+  - model: mlp
+  - _self_
+
+# Training settings
+pretrain_optim:
+  optimizer: adamw
+  lr: 1e-3
+  weight_decay: 0.0
+  clip_grad: 0.5
+  lr_warmup_rate: 0  # 0, 0.1
+finetune_optim:
+  optimizer: adamw
+  lr: 1e-3
+  weight_decay: 0.0
+  clip_grad: 0.5
+  lr_warmup_rate: 0  # 0, 0.1
+batch_size: 256
+seed: 42
+device: cuda
+
+# LoRA settings
+lora:
+  rank: 512
+  alpha: 1024  # the scaling factor for the low-rank matrices, typically set to rank * 2
+  dropout: 0.0
+  bias: null
+
+# Stablization settings
+data_augmentation: false
+reset_optimizer: true
+
+# Intervention settings
+full_reset: false
+balance_reg:
+  enabled: false
+  coef: 1e+1
+imbalance_reg:
+  enabled: false
+  coef: 1e+1
+
+# For wandb logging
+wandb:
+  enabled: false
+  project: your_wandb_project
+  entity: your_wandb_entity

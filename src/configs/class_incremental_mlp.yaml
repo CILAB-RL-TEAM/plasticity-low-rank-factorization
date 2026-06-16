@@ -1,0 +1,36 @@
+defaults:
+  - scenario: class_incremental
+  - model: mlp
+  - _self_
+
+# Training settings
+optim:
+  optimizer: adamw
+  lr: 1e-3
+  weight_decay: 0.0
+  clip_grad: 0.5
+  lr_warmup_rate: 0  # 0, 0.1
+batch_size: 256
+seed: 42
+device: cuda
+
+# Options for low-rank factorization
+model:
+  backbone:
+    low_rank: 512  # Set to None to disable low-rank factorization
+
+# Stablization settings
+data_augmentation: false
+reset_optimizer: true
+
+# Intervention settings
+full_reset: false
+balance_reg:
+  enabled: false
+  coef: 1e+3
+
+# For wandb logging
+wandb:
+  enabled: false
+  project: your_wandb_project
+  entity: your_wandb_entity

@@ -1,0 +1,6 @@
+dataset: CIFAR100
+n_epochs: 100
+n_chunks: 10
+mode: class
+train_access: limited
+test_access: limited
