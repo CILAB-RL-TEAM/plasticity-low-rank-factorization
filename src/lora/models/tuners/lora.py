@@ -14,10 +14,6 @@ class LoraLayer(nn.Module):
         super(LoraLayer, self).__init__()
         self.base_layer = base_layer
 
-        self.base_layer.weight.requires_grad = False
-        if self.base_layer.bias is not None:
-            self.base_layer.bias.requires_grad = False
-
         in_features, out_features = base_layer.in_features, base_layer.out_features
         self.in_features = in_features
         self.out_features = out_features

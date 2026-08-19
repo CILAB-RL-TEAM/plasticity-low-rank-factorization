@@ -1,4 +1,5 @@
-from typing import Dict
+from typing import Dict, Tuple, Union
+from functools import partial
 import numpy as np
 import torch
 from torch import nn
@@ -68,6 +69,117 @@ def get_weight_rank(
         total_effective_rank += effective_rank
 
     stats['overall'] = total_effective_rank / total_rank if total_rank > 0 else 0.0
+    return stats
+
+
+@torch.no_grad()
+def get_dormant_ratio(
+    model: nn.Module,
+    dataloader: torch.utils.data.DataLoader,
+    device: torch.device = torch.device("cpu"),
+    sample_size: int = 512,
+    mini_batch_size: int = 64,
+    threshold: float = 0.0,
+    nonlinearity: str = 'relu',
+) -> Dict[str, float]:
+    """
+    Calculate a Dormant Weights ratio for each parameter tensor in the model.
+
+    Args:
+        model: The model to compute dormant ratios for.
+        dataloader: DataLoader to sample inputs from.
+        device: torch.device. Must match the device of the model.
+        sample_size: Number of samples to use from the dataloader.
+        threshold: Threshold for dormant unit detection.
+
+    Returns:
+        Dict[str, float]
+    """
+    # Sample K samples from the dataloader (kept on CPU until forward pass)
+    inputs = []
+    for i, data in enumerate(dataloader, 0):
+        inputs.append(data[0])
+    inputs = torch.cat(inputs, dim=0)
+    indices = np.random.permutation(range(inputs.size(0)))[:sample_size]
+
+    # Register hooks to capture pre-activations
+    @torch.inference_mode()
+    def _get_activation(name: str, activations: Dict[str, torch.Tensor]):
+        """Fetches and stores the activations of a network layer."""
+
+        def hook(layer: Union[nn.Linear, nn.Conv2d], input: Tuple[torch.Tensor], output: torch.Tensor) -> None:
+            """Get the activations of a layer with nonlinearity applied."""
+            if nonlinearity == 'relu':
+                activations[name] = nn.functional.relu(output)
+
+        return hook
+
+    activations = {}
+    activation_getter = partial(_get_activation, activations=activations)
+
+    # Register hooks for all Conv2d and Linear layers to calculate activations
+    handles = []
+    for name, module in model.named_modules():
+        if isinstance(module, LoraLayer):
+            handles.append(module.lora_A.register_forward_hook(activation_getter(f"{name}.lora_A")))
+            handles.append(module.lora_B.register_forward_hook(activation_getter(f"{name}.lora_B")))
+
+    # Obtain activations in mini-batches to avoid VRAM overflow on large models
+    activation_sums = {}
+    activation_counts = {}
+    for start in range(0, len(indices), mini_batch_size):
+        batch_idx = indices[start:start + mini_batch_size]
+        _ = model(inputs[batch_idx].to(device))
+        for name, act in activations.items():
+            act_cpu = act.detach().cpu()
+            if name not in activation_sums:
+                activation_sums[name] = act_cpu.abs().sum(dim=0)
+                activation_counts[name] = act_cpu.shape[0]
+            else:
+                activation_sums[name] += act_cpu.abs().sum(dim=0)
+                activation_counts[name] += act_cpu.shape[0]
+
+    # Calculate dormant masks
+    masks = {}
+    for name in activation_sums.keys():
+        mean_act = activation_sums[name] / activation_counts[name]
+        # Taking the mean here conforms to the expectation under D in the main paper's formula
+        if mean_act.ndim == 3:    # Conv layer: (C, H, W) after batch reduction
+            score = mean_act.mean(dim=(1, 2))
+        elif mean_act.ndim == 2:  # ViT Linear: (seq_len, features) after batch reduction
+            score = mean_act.mean(dim=0)
+        else:                     # MLP Linear: (features,) after batch reduction
+            score = mean_act
+
+        # Divide by activation mean to make the threshold independent of the layer size
+        # see https://github.com/google/dopamine/blob/ce36aab6528b26a699f5f1cefd330fdaf23a5d72/dopamine/labs/redo/weight_recyclers.py#L314
+        # https://github.com/google/dopamine/issues/209
+        normalized_score = score / (score.mean() + 1e-9)
+
+        layer_mask = torch.zeros_like(normalized_score, dtype=torch.bool)
+        if threshold > 0.0:
+            layer_mask[normalized_score <= threshold] = 1
+        else:
+            layer_mask[torch.isclose(normalized_score, torch.zeros_like(normalized_score))] = 1
+        masks[name] = layer_mask
+
+    # Calculate dormant ratios
+    stats = {}
+    total_params = 0
+    total_dormant_params = 0
+    for name, mask in masks.items():
+        num_params = mask.numel()
+        num_dormant = mask.sum().item()
+        ratio = num_dormant / num_params if num_params > 0 else 0.0
+        stats[name] = ratio
+        total_params += num_params
+        total_dormant_params += num_dormant
+    overall_ratio = total_dormant_params / total_params if total_params > 0 else 0.0
+    stats['overall'] = overall_ratio
+
+    # Remove the hooks again
+    for handle in handles:
+        handle.remove()
     return stats
 
 

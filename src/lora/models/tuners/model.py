@@ -12,16 +12,21 @@ class LoraModel(nn.Module):
         lora_alpha: int = 8,
         lora_dropout: float = 0.0,
         lora_bias: bool = False,
+        target_modules: list = None,
     ):
         super().__init__()
         self.backbone = base_model.backbone
         self.head = base_model.head
 
+        # freeze backbone, then unfreeze via LoRA injection below
+        for param in self.backbone.parameters():
+            param.requires_grad = False
+
         # replace Linear layers with LoraLayer
         target_module = self.backbone
         named_modules = list(target_module.named_modules())
         for name, module in named_modules:
-            if isinstance(module, nn.Linear):
+            if isinstance(module, nn.Linear) and (target_modules is None or any(name.endswith(t) for t in target_modules)):
                 parent_name, child_name = name.rsplit(".", 1) if "." in name else ("", name)
                 parent = target_module.get_submodule(parent_name) if parent_name else target_module
 

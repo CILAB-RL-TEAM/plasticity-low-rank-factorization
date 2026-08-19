@@ -1,31 +1,39 @@
 defaults:
   - scenario: class_incremental
-  - model: mlp
   - _self_
 
+# Scenario settings
+scenario:
+  n_epochs: 20
+
+# Model settings
+model:
+  backbone:
+    type: vit
+    model_name: vit_base_patch16_224.orig_in21k
+    pretrained: true
+  head:
+    type: linear
+
 # Training settings
-pretrain_optim:
+optim:
   optimizer: adamw
   lr: 1e-3
   weight_decay: 0.0
-  clip_grad: 0.5
+  clip_grad: 5.0
   lr_warmup_rate: 0  # 0, 0.1
-finetune_optim:
-  optimizer: adamw
-  lr: 1e-3
-  weight_decay: 0.0
-  clip_grad: 0.5
-  lr_warmup_rate: 0  # 0, 0.1
-batch_size: 256
+batch_size: 128
 seed: 42
 device: cuda
+num_threads: 8  # torch CPU intra-op thread count; avoid defaulting to all cores on high-core-count machines
 
 # LoRA settings
 lora:
-  rank: 512
-  alpha: 1024  # the scaling factor for the low-rank matrices, typically set to rank * 2
+  rank: 64
+  alpha: 128  # the scaling factor for the low-rank matrices, typically set to rank * 2
   dropout: 0.0
   bias: null
+  target_modules: ["qkv", "proj", "fc1", "fc2"]  # specify the target modules for LoRA adaptation ("qkv", "proj", "fc1", "fc2")
 
 # Stablization settings
 data_augmentation: false

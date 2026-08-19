@@ -8,7 +8,7 @@ from collections import defaultdict
 import numpy as np
 import torch
 
-from src.common.scenario import SCENARIOS
+from src.lora.scenario import SCENARIOS
 from src.common.utils import freeze_seed
 from src.common.optimizers import get_optimizer, reset_optimizer
 from src.common.metrics import (
@@ -18,15 +18,15 @@ from src.common.metrics import (
     get_spectral_norm,
     get_condition_number,
     get_feature_rank,
-    get_dormant_ratio,
 )
-from src.common.models import build_model
+from src.lora.models import build_model
 from src.common.interventions.resetting import (
     NoReset,
     FullReset,
 )
 from src.lora.metrics import (
     get_weight_rank,
+    get_dormant_ratio,
     get_imbalance,
 )
 from src.lora.interventions.regularization.balance_regularization import balance_regularization
@@ -39,8 +39,8 @@ def get_method_name(cfg):
     if cfg.full_reset:
         method_components.append("full_reset")
 
-    if cfg.finetune_optim.get('weight_decay', False):
-        method_components.append(f"l2_reg-{cfg.finetune_optim['weight_decay']:.0e}")
+    if cfg.optim.get('weight_decay', False):
+        method_components.append(f"l2_reg-{cfg.optim['weight_decay']:.0e}")
 
     if cfg.balance_reg['enabled']:
         method_components.append(f"balance_reg-{cfg.balance_reg['coef']:.0e}")
@@ -54,6 +54,8 @@ def get_method_name(cfg):
 @hydra.main(config_path="../configs", config_name="task_streaming_lora", version_base=None)
 def main(cfg: DictConfig):
     print(OmegaConf.to_yaml(cfg))
+
+    torch.set_num_threads(cfg.num_threads)
 
     freeze_seed(cfg.seed, reproduce=False)
 
@@ -71,14 +73,14 @@ def main(cfg: DictConfig):
     )
 
     # Initialize model
-    model = build_model(cfg.model, scenario.shape, scenario.total_num_classes).to(device)
+    model = build_model(cfg, scenario.shape, scenario.total_num_classes).to(device)
     init_model = deepcopy(model)
 
     # Initialize optimizer  
-    optimizer = get_optimizer(model, cfg.pretrain_optim)
+    optimizer = get_optimizer(model, cfg.optim)
     target_lr = [param_group['lr'] for param_group in optimizer.param_groups]
-    lr_warmup_rate = cfg.pretrain_optim.lr_warmup_rate
-    clip_grad = cfg.pretrain_optim.clip_grad
+    lr_warmup_rate = cfg.optim.lr_warmup_rate
+    clip_grad = cfg.optim.clip_grad
     criterion = torch.nn.CrossEntropyLoss()
 
     # Initialize reinitializer
@@ -101,30 +103,6 @@ def main(cfg: DictConfig):
     global_step = 0
     for i_stage in range(scenario.n_chunks):
         trainloader = scenario.set_stage(i_stage, batch_size=cfg.batch_size)
-
-        # LoRA adaptation
-        if i_stage == 1 and cfg.lora.rank is not None:
-            # Adapt LoRA parameters based on the previous model
-            from src.lora.models.tuners import LoraModel
-            model = LoraModel(
-                model,
-                rank=cfg.lora.rank,
-                lora_alpha=cfg.lora.alpha,
-                lora_dropout=cfg.lora.dropout,
-                lora_bias=cfg.lora.bias,
-            ).to(device)
-            init_model = deepcopy(model)
-            print(f"Adapted model with LoRA: {model}")
-
-            # Reinitialize optimizer for LoRA parameters
-            optimizer = get_optimizer(model, cfg.finetune_optim)
-            target_lr = [param_group['lr'] for param_group in optimizer.param_groups]
-            lr_warmup_rate = cfg.finetune_optim.lr_warmup_rate
-            clip_grad = cfg.finetune_optim.clip_grad
-
-            # Reset reinitializer for LoRA parameters
-            if cfg.full_reset:
-                reinitializer = FullReset(model, init_model=init_model, period=np.inf)
 
         # Reset optimizer
         if cfg.reset_optimizer:

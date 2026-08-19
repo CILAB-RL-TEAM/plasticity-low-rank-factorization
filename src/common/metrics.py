@@ -150,6 +150,7 @@ def get_feature_rank(
     dataloader: torch.utils.data.DataLoader,
     device: torch.device = torch.device("cpu"),
     sample_size: int = 512,
+    mini_batch_size: int = 64,
     srank_threshold: float = 0.99,
 ) -> torch.Tensor:
     """Calculate feature rank statistics.
@@ -170,8 +171,12 @@ def get_feature_rank(
     inputs = torch.cat(inputs, dim=0)
     indices = np.random.permutation(range(inputs.size(0)))[:sample_size]
 
-    # Obtain feature with given samples (only sampled subset moved to device)
-    features = model.encode(inputs[indices].to(device))
+    # Obtain feature in mini-batches to avoid VRAM overflow on large models
+    features_list = []
+    for start in range(0, len(indices), mini_batch_size):
+        batch_idx = indices[start:start + mini_batch_size]
+        features_list.append(model.encode(inputs[batch_idx].to(device)))
+    features = torch.cat(features_list, dim=0)
     feature = features.view(features.size(0), -1)
 
     # Catch case where the network has collapsed
@@ -205,6 +210,7 @@ def get_dormant_ratio(
     dataloader: torch.utils.data.DataLoader,
     device: torch.device = torch.device("cpu"),
     sample_size: int = 512,
+    mini_batch_size: int = 64,
     threshold: float = 0.0,
     nonlinearity: str = 'relu',
 ) -> Dict[str, float]:
@@ -249,17 +255,32 @@ def get_dormant_ratio(
         if isinstance(module, nn.Conv2d) or isinstance(module, nn.Linear):
             handles.append(module.register_forward_hook(activation_getter(name)))
 
-    # Obtain activations with given samples (only sampled subset moved to device)
-    _ = model(inputs[indices].to(device))
+    # Obtain activations in mini-batches to avoid VRAM overflow on large models
+    activation_sums = {}
+    activation_counts = {}
+    for start in range(0, len(indices), mini_batch_size):
+        batch_idx = indices[start:start + mini_batch_size]
+        _ = model(inputs[batch_idx].to(device))
+        for name, act in activations.items():
+            act_cpu = act.detach().cpu()
+            if name not in activation_sums:
+                activation_sums[name] = act_cpu.abs().sum(dim=0)
+                activation_counts[name] = act_cpu.shape[0]
+            else:
+                activation_sums[name] += act_cpu.abs().sum(dim=0)
+                activation_counts[name] += act_cpu.shape[0]
 
     # Calculate dormant masks
     masks = {}
-    for name, activation in list(activations.items())[:-1]:
+    for name in activation_sums.keys():
+        mean_act = activation_sums[name] / activation_counts[name]
         # Taking the mean here conforms to the expectation under D in the main paper's formula
-        if activation.ndim == 4:  # Conv layer
-            score = activation.abs().mean(dim=(0, 2, 3))
-        else:  # Linear layer
-            score = activation.abs().mean(dim=0)
+        if mean_act.ndim == 3:    # Conv layer: (C, H, W) after batch reduction
+            score = mean_act.mean(dim=(1, 2))
+        elif mean_act.ndim == 2:  # ViT Linear: (seq_len, features) after batch reduction
+            score = mean_act.mean(dim=0)
+        else:                     # MLP Linear: (features,) after batch reduction
+            score = mean_act
 
         # Divide by activation mean to make the threshold independent of the layer size
         # see https://github.com/google/dopamine/blob/ce36aab6528b26a699f5f1cefd330fdaf23a5d72/dopamine/labs/redo/weight_recyclers.py#L314
