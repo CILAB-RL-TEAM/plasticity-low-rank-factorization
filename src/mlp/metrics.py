@@ -32,6 +32,11 @@ def get_weight_rank(
         # Compute the singular values of the matrix
         S = torch.linalg.svdvals(matrix)
 
+        # Catch case where training has diverged and weights contain NaN/Inf;
+        # effective rank is undefined in that case, so surface it instead of crashing.
+        if torch.isnan(S).any() or torch.isinf(S).any():
+            return float('nan'), len(S)
+
         # Effective rank is the number of normalized singular values
         # such that their cumulative sum is greater than some epsilon.
         assert (S < 0).sum() == 0, "Singular values should be non-negative."

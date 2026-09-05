@@ -5,6 +5,28 @@ import torch
 from torch import nn
 
 
+def _safe_singular_values(weight_matrix: torch.Tensor) -> torch.Tensor:
+    """Compute singular values, falling back to more robust methods if SVD fails to converge.
+
+    torch.svd/torch.linalg.svd on CPU use LAPACK's divide-and-conquer driver (gesdd),
+    which can fail to converge on ill-conditioned matrices. Retrying in float64 usually
+    fixes it; as a last resort, fall back to eigenvalues of the Gram matrix (gesdd-free).
+    """
+    try:
+        return torch.linalg.svdvals(weight_matrix)
+    except torch._C._LinAlgError:
+        pass
+
+    try:
+        return torch.linalg.svdvals(weight_matrix.double()).float()
+    except torch._C._LinAlgError:
+        pass
+
+    gram = weight_matrix.double().T @ weight_matrix.double()
+    eigvals = torch.linalg.eigvalsh(gram).clamp(min=0)
+    return eigvals.flip(0).sqrt().float()
+
+
 @torch.no_grad()
 def get_grad_norm(
     model: nn.Module,
@@ -107,7 +129,7 @@ def get_spectral_norm(
         if hasattr(module, 'weight'):
             weight = module.weight
             weight_matrix = weight.view(weight.size(0), -1)
-            u, s, v = torch.svd(weight_matrix)
+            s = _safe_singular_values(weight_matrix)
             spectral_norm = s[0].item()
             stats[name] = spectral_norm
             total_spectral_norm += spectral_norm
@@ -135,7 +157,7 @@ def get_condition_number(
         if hasattr(module, 'weight'):
             weight = module.weight
             weight_matrix = weight.view(weight.size(0), -1)
-            u, s, v = torch.svd(weight_matrix)
+            s = _safe_singular_values(weight_matrix)
             condition_number = (s[0] / s[-1]).item() if s[-1] > 0 else float('inf')
             stats[name] = condition_number
             total_condition_number += condition_number
